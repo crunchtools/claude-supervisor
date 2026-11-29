@@ -14,7 +14,9 @@ what it did.
 - **Gate.** Hooks act only when `CLAUDE_SUPERVISOR=1`.
 - **Breaker.** Denies every later call once a conversation passes
   `CLAUDE_SUPERVISOR_MAX_TOOL_CALLS` (500) or repeats one call
-  `CLAUDE_SUPERVISOR_MAX_REPEAT` (5) times. It fails closed.
+  `CLAUDE_SUPERVISOR_MAX_REPEAT` (5) times within one prompt. A new prompt,
+  a scheduled `/loop` firing included, starts the repeat count over; the total
+  and a trip carry over. It fails closed.
 - **Audit.** One JSON line per call in `CLAUDE_SUPERVISOR_AUDIT_DIR`, secrets
   redacted, kept 120 days. A failed write is reported and never blocks.
 - **Prompts off.** With `CLAUDE_SUPERVISOR_ANSWER_PERMISSIONS=1`, every permission

@@ -3,10 +3,13 @@
 
     hooks.py audit     PostToolUse. One JSON line per tool call.
     hooks.py breaker   PreToolUse. Denies a conversation that has run away.
+    hooks.py breaker-reset
+                       UserPromptSubmit. A new prompt starts a new run of
+                       identical calls; a tripped breaker stays tripped.
     hooks.py event     The turn's events, handed to the supervisor that
                        started this session (CLAUDE_SUPERVISOR_SOCKET), if any.
 
-Both read the hook event on stdin, and both do nothing unless CLAUDE_SUPERVISOR=1
+All read the hook event on stdin, and all do nothing unless CLAUDE_SUPERVISOR=1
 is set: managed settings reach every Claude Code session on the machine, and
 only an agent's sessions are meant to be counted and logged. The supervisor
 sets it for the sessions it starts; an agent image sets it for everything.
@@ -37,7 +40,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 MAX_VALUE_CHARS = 200
 DEFAULT_MAX_TOOL_CALLS = 500
@@ -236,19 +239,41 @@ def count(state: dict[str, Any], call: str, max_calls: int, max_repeat: int) -> 
     return state.get("tripped")
 
 
-def breaker(event: dict[str, Any]) -> str | None:
-    """Apply the breakers to one call. State is a small file per conversation."""
+def new_prompt(state: dict[str, Any]) -> None:
+    """Start a new run of identical calls; the total and a trip carry over.
+
+    A scheduled /loop runs the same command once per firing, and each firing
+    is a new prompt: those are not a conversation stuck in a loop.
+    """
+    state.pop("repeat", None)
+    state.pop("last", None)
+
+
+def state_file(event: dict[str, Any]) -> Path:
     session = "".join(c for c in str(event.get("session_id", "")) if c.isalnum() or c in "-_") or "unknown"
-    state_dir = breaker_dir()
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    state_file = state_dir / f"{session}.json"
-    if not state_file.exists():
-        prune(state_dir, "*.json", BREAKER_STATE_DAYS)
-    with open(state_file, "a+") as handle:
+    return breaker_dir() / f"{session}.json"
+
+
+@contextlib.contextmanager
+def breaker_state(path: Path) -> Iterator[dict[str, Any]]:
+    """The conversation's breaker state, locked, written back on the way out."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists():
+        prune(path.parent, "*.json", BREAKER_STATE_DAYS)
+    with open(path, "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
         raw = handle.read()
         state = json.loads(raw) if raw else {}
+        yield state
+        handle.seek(0)
+        handle.truncate()
+        json.dump(state, handle)
+
+
+def breaker(event: dict[str, Any]) -> str | None:
+    """Apply the breakers to one call. State is a small file per conversation."""
+    with breaker_state(state_file(event)) as state:
         already = bool(state.get("tripped"))
         reason = count(
             state,
@@ -256,12 +281,17 @@ def breaker(event: dict[str, Any]) -> str | None:
             limit("CLAUDE_SUPERVISOR_MAX_TOOL_CALLS", DEFAULT_MAX_TOOL_CALLS),
             limit("CLAUDE_SUPERVISOR_MAX_REPEAT", DEFAULT_MAX_REPEAT),
         )
-        handle.seek(0)
-        handle.truncate()
-        json.dump(state, handle)
     if reason and not already:
         append(build_record(event, f"breaker_tripped: {reason}"))
     return reason
+
+
+def breaker_reset(event: dict[str, Any]) -> None:
+    """Restart the run of identical calls at a new prompt; a session with no calls has none."""
+    path = state_file(event)
+    if path.exists():
+        with breaker_state(path) as state:
+            new_prompt(state)
 
 
 # What the supervisor needs from each event; a tool's input only for the tools
@@ -307,10 +337,16 @@ def deny(reason: str) -> None:
     json.dump({"hookSpecificOutput": decision}, sys.stdout)
 
 
+# Hooks whose failure is reported (exit 1) while the turn goes on: a missed
+# event costs the supervisor one event, and a missed reset leaves the run
+# counting, which errs toward tripping, not away from it.
+REPORTED = {"event": forward, "breaker-reset": breaker_reset}
+
+
 def main(argv: list[str]) -> int:
     mode = argv[1:]
-    if mode not in (["audit"], ["breaker"], ["event"]):
-        print("usage: hooks.py audit|breaker|event  (hook event on stdin)", file=sys.stderr)
+    if mode not in (["audit"], ["breaker"], ["breaker-reset"], ["event"]):
+        print("usage: hooks.py audit|breaker|breaker-reset|event  (hook event on stdin)", file=sys.stderr)
         return 1
     adopt_old_names()
     if not enabled():
@@ -318,12 +354,11 @@ def main(argv: list[str]) -> int:
     if mode == ["audit"]:
         audit(json.load(sys.stdin))
         return 0
-    if mode == ["event"]:
+    if mode[0] in REPORTED:
         try:
-            forward(json.load(sys.stdin))
+            REPORTED[mode[0]](json.load(sys.stdin))
         except (OSError, ValueError) as exc:
-            # Exit 1 is reported and the turn goes on; the supervisor missed one event.
-            print(f"hooks.py event: {exc!r}", file=sys.stderr)
+            print(f"hooks.py {mode[0]}: {exc!r}", file=sys.stderr)
             return 1
         return 0
     try:

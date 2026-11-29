@@ -67,6 +67,11 @@
         "hooks": [
           {
             "type": "command",
+            "command": "/usr/libexec/claude-supervisor/hooks.py breaker-reset",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "/usr/libexec/claude-supervisor/hooks.py event",
             "timeout": 10
           }
