@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-11-29
+
 ### Changed
 - The repeat-call breaker counts a run of identical calls within one prompt.
   `hooks.py breaker-reset`, a new `UserPromptSubmit` hook in
