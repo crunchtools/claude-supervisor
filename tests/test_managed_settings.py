@@ -32,6 +32,10 @@ class CoreFragmentTest(unittest.TestCase):
         self.assertEqual(commands(self.settings, "PreToolUse")[LIBEXEC + "hooks.py breaker"], "")
         self.assertEqual(commands(self.settings, "PostToolUse")[LIBEXEC + "hooks.py audit"], "")
 
+    def test_breaker_run_restarts_at_each_prompt(self) -> None:
+        # A scheduled /loop firing arrives as UserPromptSubmit.
+        self.assertIn(LIBEXEC + "hooks.py breaker-reset", commands(self.settings, "UserPromptSubmit"))
+
     def test_allow_hook_answers_the_prompt_itself(self) -> None:
         # A PreToolUse allow does not answer a prompt the session's mode
         # still calls for; PermissionRequest is that prompt.

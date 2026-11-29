@@ -23,7 +23,9 @@ hooks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hooks)
 
 
-OWN_ENV = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_AGENT")}
+# Neither name's settings leak in from the seat running the tests, which is
+# itself supervised and sets CLAUDE_SUPERVISOR_BREAKER_DIR among others.
+OWN_ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AGENT", "CLAUDE_SUPERVISOR"))}
 
 
 def run_hook(mode: str, event: object, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -242,6 +244,59 @@ class BreakerTest(unittest.TestCase):
         self.call("ls", session="../../escape")
         self.assertEqual([p.name for p in self.state.iterdir()], ["escape.json"])
 
+    def prompt(self, session: str = "s1") -> None:
+        """Submit a new prompt, the way a scheduled /loop firing arrives."""
+        event = {"session_id": session, "hook_event_name": "UserPromptSubmit", "prompt": "/loop"}
+        result = run_hook("breaker-reset", event, self.env)
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_the_same_call_once_per_prompt_does_not_trip(self) -> None:
+        for _ in range(6):
+            self.prompt()
+            self.assertIsNone(self.call("ashigaru work --advance"))
+
+    def test_the_same_call_in_a_row_within_one_prompt_still_trips(self) -> None:
+        self.prompt()
+        for _ in range(3):
+            self.assertIsNone(self.call("ls"))
+        self.assertIn("4 times in a row", self.denial("ls"))
+
+    def test_a_prompt_does_not_clear_a_trip(self) -> None:
+        for _ in range(4):
+            self.call("ls")
+        self.prompt()
+        self.assertIn("4 times in a row", self.denial("pwd"))
+
+    def test_a_prompt_does_not_reset_the_total(self) -> None:
+        for _ in range(6):
+            self.prompt()
+            self.assertIsNone(self.call("ls"))
+        self.prompt()
+        self.assertIn("more than 6 tool calls", self.denial("ls"))
+
+    def test_a_prompt_resets_only_its_own_conversation(self) -> None:
+        for _ in range(3):
+            self.call("ls", session="a")
+        self.prompt(session="b")
+        self.assertIn("4 times in a row", self.call("ls", session="a") or "")
+
+    def test_a_first_prompt_leaves_no_state(self) -> None:
+        self.prompt()
+        self.assertFalse(self.state.exists())
+
+    def test_a_reset_that_cannot_read_the_state_is_reported(self) -> None:
+        self.state.mkdir(parents=True)
+        (self.state / "s1.json").write_text("{not json")
+        event = {"session_id": "s1", "hook_event_name": "UserPromptSubmit"}
+        result = run_hook("breaker-reset", event, self.env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("breaker-reset", result.stderr)
+
+    def test_new_prompt_is_pure(self) -> None:
+        state: dict[str, object] = {"calls": 4, "repeat": 4, "last": "a", "tripped": "why"}
+        hooks.new_prompt(state)
+        self.assertEqual(state, {"calls": 4, "tripped": "why"})
+
     def test_count_is_pure(self) -> None:
         state: dict[str, object] = {}
         self.assertIsNone(hooks.count(state, "a", 10, 2))
@@ -326,7 +381,7 @@ class GateTest(unittest.TestCase):
                 CLAUDE_SUPERVISOR_MAX_REPEAT="1",
             )
             event = json.dumps({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-            for mode in ("breaker", "breaker", "audit"):
+            for mode in ("breaker", "breaker", "breaker-reset", "audit"):
                 result = subprocess.run(
                     [sys.executable, str(HOOKS), mode],
                     input=event,

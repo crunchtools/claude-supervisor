@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The repeat-call breaker counts a run of identical calls within one prompt.
+  `hooks.py breaker-reset`, a new `UserPromptSubmit` hook in
+  `10-claude-supervisor.json`, starts the run over at each prompt, so a
+  scheduled `/loop` that runs the same command every firing no longer trips
+  it (RT#1677). The total-calls cap still spans the conversation, and a trip
+  still lasts for it.
+
 ## [2.0.0] - 2026-11-27
 
 The command and environment names change (#35).
