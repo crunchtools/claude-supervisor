@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `CLAUDE_SUPERVISOR_WAKE`: a command that `run` keeps running beside the
+  session, restarted if it dies, whose exit 2 sends its stderr as a prompt, as
+  a Stop hook's asyncRewake would. A Desk seat's wake loop now starts and stops
+  with its container instead of hanging on a hook that may never start a
+  poller.
+
 ### Fixed
 - pyproject.toml states the released version, so the Ashigaru App can tag the next
   release.

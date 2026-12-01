@@ -21,6 +21,8 @@ Secret=claude-oauth-token,type=env,target=CLAUDE_CODE_OAUTH_TOKEN
 # Environment=CLAUDE_SUPERVISOR_MATRIX_HOMESERVER=https://matrix.example.net
 # Environment=CLAUDE_SUPERVISOR_MATRIX_TOKEN_FILE=/run/secrets/matrix-token
 # Environment=CLAUDE_SUPERVISOR_MATRIX_ALLOW=@alice:example.org
+# Uncomment to wake the agent on each brief its Ashigaru Desk hands it.
+# Environment=CLAUDE_SUPERVISOR_WAKE=/usr/libexec/claude-seat/ashigaru-hook next
 Exec=claude-supervisor run -- --permission-mode acceptEdits
 
 [Service]
