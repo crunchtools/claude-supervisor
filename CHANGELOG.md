@@ -8,8 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 - `CLAUDE_SUPERVISOR_WAKE`: a command that `run` keeps running beside the
-  session, restarted if it dies, whose exit 2 sends its stderr as a prompt, as
-  a Stop hook's asyncRewake would. A Desk seat's wake loop now starts and stops
+  session, restarted if it dies, whose exit 2 sends what its stderr says after
+  the line `Claude-Supervisor-Wake: 1` as a prompt, as a Stop hook's asyncRewake
+  would. A Desk seat's wake loop now starts and stops
   with its container instead of hanging on a hook that may never start a
   poller.
 
@@ -18,9 +19,11 @@ All notable changes to this project are documented here. The format follows
   the session: it waits until the prompt box is empty and 30 s
   (`CLAUDE_SUPERVISOR_TYPING_QUIET`) have passed since their last key, and its
   Enter is never pressed on keys it did not type.
-- A wake command that fails with a usage error, which exits 2 as a wake does,
-  is logged and restarted instead of having its usage text sent to the session
-  as a prompt every 5 seconds.
+- Only a marked wake reaches the session (a2125): a wake command that exits 2
+  without the `Claude-Supervisor-Wake: 1` line, such as a usage error or a
+  crash, is logged and restarted instead of having its stderr sent to the
+  session as a prompt every 5 seconds. Anything the command wrote before the
+  mark is logged, not sent.
 - pyproject.toml states the released version, so the Ashigaru App can tag the next
   release.
 

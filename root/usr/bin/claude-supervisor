@@ -12,8 +12,9 @@
 `run` also starts the Matrix bridge when claude-supervisor-matrix is installed and
 CLAUDE_SUPERVISOR_MATRIX_HOMESERVER is set, and restarts it if it dies. With
 CLAUDE_SUPERVISOR_WAKE set, it also keeps that command running: each time it exits
-2, what it wrote to stderr is sent as a prompt, like a Stop hook's asyncRewake,
-unless it reads as a usage error, which exits 2 too.
+2, what it wrote to stderr after the line "Claude-Supervisor-Wake: 1" is sent as a
+prompt, like a Stop hook's asyncRewake. An exit 2 without that line, such as a usage
+error, is logged and never sent.
 
 `claude-agent`, the 1.x name, is an alias of this command until 3.0.0, and
 CLAUDE_AGENT_* settings are still read where the CLAUDE_SUPERVISOR_* ones are
@@ -55,9 +56,9 @@ FRAGMENTS = {
 DETACH = b"\x1d"
 BRIDGE_RESTART_SECONDS = 5
 WAKE = 2
-# A usage error exits 2 as a wake does: "usage: ..." from argparse, getopt and most shells, and
-# argparse's "PROG: error: ..." as its last line.
-USAGE_ERROR = re.compile(r"\A\s*usage:|^[^\n]*: error: [^\n]*\Z", re.IGNORECASE | re.MULTILINE)
+# A wake opens with this line, so only a command that means to wake the session can: a usage error
+# or a crash exits 2 too. What comes before it is the command's own log.
+WAKE_MARK = re.compile(r"^Claude-Supervisor-Wake: 1\n", re.MULTILINE)
 FINAL_EVENTS = {"reply", "error", "stopped", "result", "exited"}
 
 
@@ -108,11 +109,14 @@ def keep_waking(supervisor: subprocess.Popen, command: list[str], wakers: list[s
         _, said = waker.communicate()
         if supervisor.poll() is not None:
             return
-        if waker.returncode == WAKE and said.strip() and not USAGE_ERROR.search(said.strip()):
-            deliver(supervisor, said)
+        logged, *wake = WAKE_MARK.split(said, maxsplit=1)
+        if logged.strip():
+            print(f"claude-supervisor: the wake command said: {logged.strip()}", file=sys.stderr, flush=True)
+        if waker.returncode == WAKE and wake and wake[0].strip():
+            deliver(supervisor, wake[0])
             continue
-        if waker.returncode == WAKE and said.strip():
-            message = f"claude-supervisor: the wake command failed with a usage error, restarting: {said.strip()}"
+        if waker.returncode == WAKE:
+            message = "claude-supervisor: the wake command exited 2 without a wake, restarting"
             print(message, file=sys.stderr, flush=True)
         elif waker.returncode != 0:
             message = f"claude-supervisor: the wake command exited ({waker.returncode}), restarting"
