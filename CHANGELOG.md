@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
   poller.
 
 ### Fixed
+- A wake command that fails with a usage error, which exits 2 as a wake does,
+  is logged and restarted instead of having its usage text sent to the session
+  as a prompt every 5 seconds.
 - pyproject.toml states the released version, so the Ashigaru App can tag the next
   release.
 

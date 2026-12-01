@@ -12,7 +12,8 @@
 `run` also starts the Matrix bridge when claude-supervisor-matrix is installed and
 CLAUDE_SUPERVISOR_MATRIX_HOMESERVER is set, and restarts it if it dies. With
 CLAUDE_SUPERVISOR_WAKE set, it also keeps that command running: each time it exits
-2, what it wrote to stderr is sent as a prompt, like a Stop hook's asyncRewake.
+2, what it wrote to stderr is sent as a prompt, like a Stop hook's asyncRewake,
+unless it reads as a usage error, which exits 2 too.
 
 `claude-agent`, the 1.x name, is an alias of this command until 3.0.0, and
 CLAUDE_AGENT_* settings are still read where the CLAUDE_SUPERVISOR_* ones are
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import runpy
 import select
 import shlex
@@ -53,6 +55,9 @@ FRAGMENTS = {
 DETACH = b"\x1d"
 BRIDGE_RESTART_SECONDS = 5
 WAKE = 2
+# A usage error exits 2 as a wake does: "usage: ..." from argparse, getopt and most shells, and
+# argparse's "PROG: error: ..." as its last line.
+USAGE_ERROR = re.compile(r"\A\s*usage:|^[^\n]*: error: [^\n]*\Z", re.IGNORECASE | re.MULTILINE)
 FINAL_EVENTS = {"reply", "error", "stopped", "result", "exited"}
 
 
@@ -103,10 +108,13 @@ def keep_waking(supervisor: subprocess.Popen, command: list[str], wakers: list[s
         _, said = waker.communicate()
         if supervisor.poll() is not None:
             return
-        if waker.returncode == WAKE and said.strip():
+        if waker.returncode == WAKE and said.strip() and not USAGE_ERROR.search(said.strip()):
             deliver(supervisor, said)
             continue
-        if waker.returncode != 0:
+        if waker.returncode == WAKE and said.strip():
+            message = f"claude-supervisor: the wake command failed with a usage error, restarting: {said.strip()}"
+            print(message, file=sys.stderr, flush=True)
+        elif waker.returncode != 0:
             message = f"claude-supervisor: the wake command exited ({waker.returncode}), restarting"
             print(message, file=sys.stderr, flush=True)
         # Exit 0 is a wait that ran out; one that returns at once must not spin.

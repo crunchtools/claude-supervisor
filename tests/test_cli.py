@@ -191,6 +191,29 @@ class CliTest(unittest.TestCase):
             agent.stderr.close()
             self.assertEqual(log.count("the wake command exited (1), restarting"), 1)
 
+    def test_run_never_sends_a_usage_error_as_a_wake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Both usage errors exit 2 as a wake does; neither "exit" may reach the session.
+            # The third run wakes it with "exit" for real.
+            waker = Path(tmp) / "wake"
+            waker.write_text(
+                "#!/bin/sh\n"
+                f"cd {tmp}\n"
+                "[ -e usage ] || { touch usage; printf 'usage: exit\\n' >&2; exit 2; }\n"
+                "[ -e error ] || { touch error; printf 'exit\\nexit: error: arguments are required\\n' >&2;"
+                " exit 2; }\n"
+                "[ -e woken ] || { touch woken; echo exit >&2; exit 2; }\n"
+                "exec sleep 60\n"
+            )
+            waker.chmod(0o755)
+            agent = self.start(tmp, CLAUDE_SUPERVISOR_WAKE=str(waker))
+            self.assertEqual(agent.wait(30), 3)
+            assert agent.stderr is not None  # stderr=PIPE
+            log = agent.stderr.read()
+            agent.stderr.close()
+            self.assertEqual(log.count("the wake command failed with a usage error"), 2)
+            self.assertTrue((Path(tmp) / "woken").exists())
+
     def test_status_without_claude_exits_1(self) -> None:
         with tempfile.TemporaryDirectory() as empty:
             result = run("status", path=empty)
