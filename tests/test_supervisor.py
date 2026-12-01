@@ -24,6 +24,7 @@ from unittest import mock
 TOP = Path(__file__).resolve().parent.parent
 SUPERVISOR = TOP / "root/usr/libexec/claude-supervisor/supervisor.py"
 FAKE = Path(__file__).resolve().parent / "fake_claude.py"
+TMUX_TIMEOUT = runpy.run_path(str(SUPERVISOR))["TMUX_TIMEOUT_SECONDS"] + 1
 # The tmux cases need tmux; CI runs them in an image that has it
 # (pyproject.toml, [tool.sdlc.ci]), and everywhere else they are skipped.
 NEEDS_TMUX = unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
@@ -927,6 +928,25 @@ class TerminalTest(unittest.TestCase):
         supervisor.dialog = "AskUserQuestion"
         supervisor.submit("A please")
         self.assertEqual(supervisor.term.write.call_args_list[-1].args[0], b"\x1b")
+
+    def test_a_key_check_tmux_never_answers_is_asked_again(self) -> None:
+        asked: list[Callable[[float], None]] = []
+        supervisor, typed = self.keys_after(lambda s: None, False)
+        supervisor.term.last_key.side_effect = asked.append
+        supervisor.term.poll.return_value = None
+        supervisor.submit("hello")
+        self.assertEqual((len(asked), supervisor.held), (1, ["hello"]))
+        supervisor.watch()
+        self.assertEqual(len(asked), 1)
+        # Past the time tmux may take, a new check; the lost one, answered
+        # late, is for nobody.
+        supervisor.key_check_since -= TMUX_TIMEOUT
+        supervisor.watch()
+        self.assertEqual(len(asked), 2)
+        asked[0](0.0)
+        self.assertEqual(supervisor.held, ["hello"])
+        asked[1](0.0)
+        self.assertEqual(supervisor.held, [])
 
     def test_the_pty_keeps_the_line_a_person_types(self) -> None:
         term = runpy.run_path(str(SUPERVISOR))["Pty"](None, print)

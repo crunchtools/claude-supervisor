@@ -320,12 +320,12 @@ def prompt_text(screen: str) -> str:
     letter sits under the cursor, in reverse.
     """
     shown = [cell for line in box_lines(screen) for cell in [*cells(line), ("\n", frozenset())]]
-    typed = ""
-    for n, (char, style) in enumerate(shown):
-        placeholder = "reverse" in style and n + 1 < len(shown) and "dim" in shown[n + 1][1]
-        if "dim" not in style and not placeholder:
-            typed += char
-    return typed.replace("\u00a0", " ").strip()
+    typed = [
+        char
+        for n, (char, style) in enumerate(shown)
+        if "dim" not in style and not ("reverse" in style and n + 1 < len(shown) and "dim" in shown[n + 1][1])
+    ]
+    return "".join(typed).replace("\u00a0", " ").strip()
 
 
 def allowed_command(line: str) -> bool:
