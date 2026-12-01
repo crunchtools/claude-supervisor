@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
 - pyproject.toml states the released version, so the Ashigaru App can tag the next
   release.
 
+### Fixed
+
+- `.sdlc/bin/sdlc` is sdlc's current bootstrap again: cosign comes from Red Hat's hardened image on registry.access.redhat.com, never ghcr.io (a2130).
+
 ## [2.1.0] - 2026-11-29
 
 ### Changed
