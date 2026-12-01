@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import pty
 import runpy
 import selectors
 import shutil
@@ -99,6 +100,7 @@ class SupervisorTest(unittest.TestCase):
             "FAKE_CLAUDE_DIR": str(self.dir),
             "CLAUDE_SUPERVISOR_STARTUP_QUIET": "20",
             "CLAUDE_SUPERVISOR_RESULT_TIMEOUT": "5",
+            "CLAUDE_SUPERVISOR_TYPING_QUIET": "2",
             "CLAUDECODE": "1",
             **extra,
         }
@@ -224,6 +226,50 @@ class SupervisorTest(unittest.TestCase):
             time.sleep(1)
             self.assertIsNone(self.proc.poll())
 
+    def keyboard(self) -> Callable[[bytes], None]:
+        """A person's keyboard on the session: attach --rw to the pty; in tmux, a
+        real client in a terminal of its own, as `claude-supervisor attach` is."""
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(conn.close)
+        conn.connect(str(self.sock))
+        conn.sendall(b'{"op": "attach", "rw": true}\n')
+        conn.recv(65536)
+        return conn.sendall
+
+    def pasted(self, text: str) -> None:
+        """Back once text is in the box; in a pty, it is by the time submit answers."""
+
+    def test_a_wake_waits_for_the_box_to_empty_and_the_keys_to_stop(self) -> None:
+        typing = self.keyboard()
+        typing(b"half typed")
+        self.request(op="submit", text="wake")
+        # Past the quiet time, with text still in the box: held.
+        time.sleep(3.5)
+        status = self.request(op="status")
+        self.assertEqual((status["state"], status["held"]), ("idle", 1))
+        typing(b"\x15")
+        cleared = time.time()
+        self.events.until("busy")
+        # Not before the quiet time after the key that cleared it.
+        self.assertGreaterEqual(time.time() - cleared, 1.9)
+        self.assertEqual(self.events.until("reply")[-1]["text"], "echo: wake")
+
+    def test_a_key_during_the_paste_keeps_its_enter(self) -> None:
+        typing = self.keyboard()
+        time.sleep(2.5)
+        self.request(op="submit", text="wake")
+        self.pasted("wake")
+        typing(b"x")
+        seen = self.events.until("notice")
+        self.assertIn("left in the box", seen[-1]["text"])
+        self.assertNotIn("reply", [event["event"] for event in seen])
+        time.sleep(1)
+        self.assertEqual(self.request(op="status")["state"], "idle")
+        # Whoever is at the keyboard sends it, with what they typed: in tmux,
+        # whose answers come later, that may have landed first.
+        typing(b"\r")
+        self.assertIn(self.events.until("reply")[-1]["text"], ("echo: wakex", "echo: xwake"))
+
     def test_a_long_prompt_arrives_whole(self) -> None:
         # Longer than several send-keys in tmux.
         text = "".join(chr(ord("a") + n % 26) for n in range(5000))
@@ -279,6 +325,40 @@ class TmuxSupervisorTest(SupervisorTest):
     """The same cases, with the session in tmux, and what only tmux does."""
 
     TERMINAL = "tmux"
+
+    def keyboard(self) -> Callable[[bytes], None]:
+        pid, terminal = pty.fork()
+        if pid == 0:
+            os.execvpe(
+                "tmux",
+                ["tmux", "-L", "claude-agent", "attach-session", "-t", "=claude-agent:"],
+                tmux_env(self.dir / "tmux"),
+            )
+
+        def gone() -> None:
+            os.close(terminal)
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+
+        self.addCleanup(gone)
+        os.set_blocking(terminal, False)
+
+        def typing(keys: bytes) -> None:
+            with contextlib.suppress(BlockingIOError):
+                os.read(terminal, 1 << 20)
+            os.write(terminal, keys)
+
+        deadline = time.time() + 10
+        while "0" not in self.tmux("list-clients", "-F", "#{client_control_mode}").stdout.split():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.1)
+        return typing
+
+    def pasted(self, text: str) -> None:
+        # Its Enter is due SUBMIT_DELAY_SECONDS after.
+        deadline = time.time() + 5
+        while f"❯\u00a0{text}" not in self.tmux("capture-pane", "-p", "-t", "=claude-agent:").stdout:
+            self.assertLess(time.time(), deadline)
 
     def test_attach_sees_the_screen(self) -> None:
         self.assertIn(
@@ -527,6 +607,42 @@ class StartupTest(unittest.TestCase):
 @NEEDS_TMUX
 class TmuxStartupTest(StartupTest):
     CASE = TmuxSupervisorTest
+
+
+class PromptTextTest(unittest.TestCase):
+    """What is typed in the prompt box, read off a screen with its escapes."""
+
+    prompt_text = staticmethod(runpy.run_path(str(SUPERVISOR))["prompt_text"])
+    RULE = "\x1b[38;5;244m" + "─" * 60 + "\x1b[39m"
+
+    def box(self, *lines: str) -> str:
+        return "\n".join(["earlier output", self.RULE, *lines, self.RULE, "  status line"])
+
+    def test_an_empty_box(self) -> None:
+        # As Claude Code 2.1 draws it: the mark, a no-break space, the cursor.
+        self.assertEqual(self.prompt_text(self.box("\x1b[38;5;246m❯\u00a0\x1b[7m\x1b[39m \x1b[0m")), "")
+
+    def test_a_placeholder_is_not_typed(self) -> None:
+        self.assertEqual(self.prompt_text(self.box("❯\u00a0\x1b[7mT\x1b[27m\x1b[2mry a prompt\x1b[22m")), "")
+
+    def test_typed_text_and_its_lines(self) -> None:
+        self.assertEqual(self.prompt_text(self.box("❯\u00a0half typ\x1b[7me\x1b[0md")), "half typed")
+        self.assertEqual(self.prompt_text(self.box("❯\u00a0one", "  two\x1b[7m \x1b[0m")), "one\n  two")
+
+    def test_one_letter_under_the_cursor_is_typed(self) -> None:
+        self.assertEqual(self.prompt_text(self.box("❯\u00a0\x1b[7mx\x1b[0m")), "x")
+
+    def test_a_suggestion_after_typed_text_is_not(self) -> None:
+        self.assertEqual(
+            self.prompt_text(self.box("❯\u00a0fix\x1b[7m \x1b[27m\x1b[2m the tests\x1b[22m")), "fix"
+        )
+
+    def test_the_last_box_is_the_live_one(self) -> None:
+        old = "\n".join([self.RULE, "❯\u00a0sent long ago", self.RULE])
+        self.assertEqual(self.prompt_text(old + "\n" + self.box("❯\u00a0\x1b[7m \x1b[0m")), "")
+
+    def test_no_box_on_screen(self) -> None:
+        self.assertEqual(self.prompt_text("Do you trust the files in this folder?\n❯ 1. Yes"), "")
 
 
 class TerminalTest(unittest.TestCase):
@@ -778,6 +894,9 @@ class TerminalTest(unittest.TestCase):
         supervisor = self.supervisor(CLAUDE_SUPERVISOR_RESPAWN="60")
         supervisor.alive, supervisor.state = True, state
         supervisor.term = mock.Mock()
+        # Nobody at the keyboard.
+        supervisor.term.last_key.side_effect = lambda then: then(0.0)
+        supervisor.term.prompt.side_effect = lambda then: then("")
         with mock.patch.object(supervisor, "emit"):
             act(supervisor)
             if ends:

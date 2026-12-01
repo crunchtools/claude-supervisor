@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
   poller.
 
 ### Fixed
+- A wake, or any held prompt, no longer lands in text a person is typing into
+  the session: it waits until the prompt box is empty and 30 s
+  (`CLAUDE_SUPERVISOR_TYPING_QUIET`) have passed since their last key, and its
+  Enter is never pressed on keys it did not type.
 - A wake command that fails with a usage error, which exits 2 as a wake does,
   is logged and restarted instead of having its usage text sent to the session
   as a prompt every 5 seconds.

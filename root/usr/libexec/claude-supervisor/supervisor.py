@@ -24,9 +24,12 @@ The session's state comes from its hooks, never from the screen: idle after
 SessionStart, Stop or StopFailure, busy from UserPromptSubmit. Texts that
 arrive while it is busy are held and pasted together, as one prompt, when it
 is idle again: a paste mid-turn would be folded into the running turn, and
-one into an open dialog would answer it. The screen is read in two places
-only, both narrow: the startup warnings, and the confirmation a built-in
-command may open.
+one into an open dialog would answer it. Nor is anything typed while a person
+is: not until the prompt box is empty and CLAUDE_SUPERVISOR_TYPING_QUIET
+seconds (30) have passed since their last key, and a paste's Enter is not
+pressed if they pressed one meanwhile. The screen is read in three places
+only, all narrow: the startup warnings, the confirmation a built-in command
+may open, and the prompt box.
 
 Exits with Claude Code's status. With CLAUDE_SUPERVISOR_RESPAWN=N it instead starts
 Claude Code again N seconds after it exits, in the same terminal, and keeps
@@ -75,6 +78,10 @@ ENTER, ESCAPE, DOWN = b"\r", b"\x1b", b"\x1b[B"
 SETTLE_SECONDS = 1.0
 SUBMIT_DELAY_SECONDS = 0.3
 CONFIRM_WINDOW_SECONDS = 3.0
+# How long a person must have left the keyboard before anything is typed, and
+# how often to look again meanwhile.
+TYPING_QUIET_SECONDS = 30.0
+TYPING_POLL_SECONDS = 1.0
 STOP_SETTLE_SECONDS = 1.0
 # The shortest CLAUDE_SUPERVISOR_RESPAWN. A key timed for a Claude Code -- a paste's
 # Enter, a stop's Escape, up to about STOP_SETTLE_SECONDS after it was asked
@@ -142,6 +149,14 @@ STAT_STARTTIME = 19
 FROM_CLIENT = "1"
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\x1b[=>]")
 CONFIRM = re.compile(r"Enter to confirm|❯\s*1\.")
+# The prompt box: a rule, a line that starts with the prompt mark, then up to
+# the next rule. SGR is the only escape capture-pane -e writes.
+RULE = re.compile(r"\s*─{8,}\s*")
+PROMPT_MARK = "❯"
+SGR = re.compile(r"\x1b\[([0-9;]*)m")
+# The SGR codes that turn dim and reverse on, and off.
+STYLE_ON = {"2": "dim", "7": "reverse"}
+STYLE_OFF = {"22": "dim", "27": "reverse"}
 OUTPUT = re.compile(r"<local-command-(stdout|stderr)>(.*?)</local-command-\1>", re.S)
 # The environment prefix, and the 1.x one read in its place (adopt_old_names).
 PREFIX, OLD_PREFIX = "CLAUDE_SUPERVISOR", "CLAUDE_AGENT"
@@ -250,6 +265,67 @@ def tmux_too_old() -> str:
 def screen_text(raw: bytes) -> str:
     """Output with the escape sequences taken out; the TUI draws gaps as cursor moves."""
     return ANSI.sub(b" ", raw).decode(errors="replace")
+
+
+def box_lines(screen: str) -> list[str]:
+    """The lines of the last prompt box on screen, the prompt mark taken off;
+    none when there is no box. The box ends with the screen, so the last one
+    is the live one."""
+    lines = screen.splitlines()
+    plain = [SGR.sub("", line) for line in lines]
+    starts = [
+        n + 1
+        for n in range(len(lines) - 1)
+        if RULE.fullmatch(plain[n]) and plain[n + 1].lstrip().startswith(PROMPT_MARK)
+    ]
+    if not starts:
+        return []
+    box = [lines[starts[-1]].replace(PROMPT_MARK, "", 1)]
+    for n in range(starts[-1] + 1, len(lines)):
+        if RULE.fullmatch(plain[n]):
+            break
+        box.append(lines[n])
+    return box
+
+
+def styled(codes: str, style: frozenset[str]) -> frozenset[str]:
+    """The style, of "dim" and "reverse", after an SGR's codes."""
+    for code in (codes or "0").split(";"):
+        if code in ("0", ""):
+            style = frozenset()
+        elif code in STYLE_ON:
+            style = style | {STYLE_ON[code]}
+        elif code in STYLE_OFF:
+            style = style - {STYLE_OFF[code]}
+    return style
+
+
+def cells(line: str) -> list[tuple[str, frozenset[str]]]:
+    """Each character of a line with its escapes, with its style."""
+    found: list[tuple[str, frozenset[str]]] = []
+    style: frozenset[str] = frozenset()
+    position = 0
+    for match in SGR.finditer(line):
+        found += [(char, style) for char in line[position : match.start()]]
+        style = styled(match.group(1), style)
+        position = match.end()
+    return found + [(char, style) for char in line[position:]]
+
+
+def prompt_text(screen: str) -> str:
+    """What a person has typed in the prompt box of a screen captured with its
+    escapes (capture-pane -e); empty for an empty box, or none on screen.
+
+    Dim text is not typed: it is the placeholder or a suggestion, whose first
+    letter sits under the cursor, in reverse.
+    """
+    shown = [cell for line in box_lines(screen) for cell in [*cells(line), ("\n", frozenset())]]
+    typed = ""
+    for n, (char, style) in enumerate(shown):
+        placeholder = "reverse" in style and n + 1 < len(shown) and "dim" in shown[n + 1][1]
+        if "dim" not in style and not placeholder:
+            typed += char
+    return typed.replace("\u00a0", " ").strip()
 
 
 def allowed_command(line: str) -> bool:
@@ -661,6 +737,35 @@ class Tmux:
             self.capturing = True
             self.capture(captured)
 
+    def last_key(self, then: Callable[[float], None]) -> None:
+        """When a person attached to the session last pressed a key, in epoch
+        seconds (0 for never), to then, once tmux answers.
+
+        A client's activity moves on its keys only: not on what it is shown,
+        and not on our control client's commands, whose own is passed over.
+        tmux keeps whole seconds; a key is taken as at the end of its second.
+        """
+
+        def listed(ok: bool, text: str) -> None:
+            times = [
+                int(when)
+                for mode, _, when in (line.partition(" ") for line in text.splitlines())
+                if mode == "0" and when.isdigit()
+            ]
+            if ok:
+                then(float(max(times, default=-1) + 1))
+
+        if control := self.connected():
+            control.send(["list-clients", "-F", "#{client_control_mode} #{client_activity}"], listed)
+
+    def prompt(self, then: Callable[[str], None]) -> None:
+        """What is typed in the prompt box, to then, once tmux answers."""
+        if control := self.connected():
+            control.send(
+                ["capture-pane", "-p", "-e", "-t", self.pane],
+                lambda ok, text: then(prompt_text(text)) if ok else None,
+            )
+
     def mark(self) -> None:
         # Answered before any screen asked for after it: tmux replies in order.
         self.capture(lambda text: setattr(self, "marked", text))
@@ -762,13 +867,17 @@ class Pty:
         self.master = -1
         self.raw = b""
         self.ended: int | None = None
+        # A person's last key through attach --rw, and the line they have typed
+        # since their last Enter, as near as their keys tell it.
+        self.keyed = 0.0
+        self.line = ""
 
     def taken(self) -> str:
         return ""
 
     def start(self, argv: list[str], env: dict[str, str]) -> bool:
         self.close()
-        self.raw, self.ended = b"", None
+        self.raw, self.ended, self.line = b"", None, ""
         inherited = {k: v for k, v in os.environ.items() if k not in PARENT_MARKERS}
         env = {"TERM": "xterm-256color"} | inherited | env
         self.pid, self.master = pty.fork()
@@ -790,6 +899,23 @@ class Pty:
     def write(self, keys: bytes) -> None:
         if self.ended is None:
             os.write(self.master, keys)
+
+    def type(self, keys: bytes) -> None:
+        """A person's keys: written, and kept count of."""
+        self.keyed = time.time()
+        text = keys.decode(errors="replace")
+        # Escape twice, Ctrl-C and Ctrl-U clear the box; Enter sends it.
+        text = re.split(r"\x1b\x1b|[\x03\x15\r]", self.line + text)[-1]
+        while "\x7f" in text:
+            text = re.sub(r"[^\x7f]?\x7f", "", text, count=1)
+        self.line = ANSI.sub(b"", text.encode()).decode(errors="replace")
+        self.write(keys)
+
+    def last_key(self, then: Callable[[float], None]) -> None:
+        then(self.keyed)
+
+    def prompt(self, then: Callable[[str], None]) -> None:
+        then(self.line.strip())
 
     def on_readable(self) -> None:
         try:
@@ -868,6 +994,12 @@ class Supervisor:
         timeout = float(os.environ.get("CLAUDE_SUPERVISOR_RESULT_TIMEOUT", RESULT_TIMEOUT_SECONDS))
         self.results = Results(self.on_result, timeout)
         self.enter_due = 0.0
+        self.quiet = float(os.environ.get("CLAUDE_SUPERVISOR_TYPING_QUIET", TYPING_QUIET_SECONDS))
+        # A look at whether a person is typing: when it was asked (0 for none
+        # out), which one, and when the next may be.
+        self.looking = 0.0
+        self.looks = 0
+        self.next_look = 0.0
         self.term = terminal(self.selector, self.on_output)
         self.alive = False
         self.stopping = False
@@ -885,6 +1017,8 @@ class Supervisor:
 
     def spawn(self) -> bool:
         self.starts += 1
+        # A look at the last one's keyboard is answered for nobody.
+        self.looking = 0.0
         env = {"CLAUDE_SUPERVISOR": "1", "CLAUDE_SUPERVISOR_SOCKET": str(self.sock)}
         self.alive = self.term.start(self.argv, env)
         return self.alive
@@ -893,10 +1027,31 @@ class Supervisor:
         self.term.write(keys)
 
     def paste(self, text: str) -> None:
-        """One bracketed paste, then Enter: a multi-line text is one prompt."""
+        """One bracketed paste, then Enter: a multi-line text is one prompt.
+
+        Enter only if nobody pressed a key since the paste: theirs would be
+        in the box with it, and the text is left there for them to send.
+        """
+        pasted = int(time.time())
         self.write(PASTE_START + text.encode() + PASTE_END)
         self.enter_due = time.monotonic() + SUBMIT_DELAY_SECONDS
-        self.later(SUBMIT_DELAY_SECONDS, self.this_start(lambda: self.write(ENTER)))
+
+        start = self.starts
+
+        def enter(keyed: float) -> None:
+            if start != self.starts:
+                return
+            if keyed < pasted:
+                self.write(ENTER)
+                return
+            log("someone typed while a prompt was pasted; it is left in the box, not sent")
+            self.emit(
+                {"event": "notice", "text": "Someone was typing: a prompt was left in the box, not sent."}
+            )
+            if self.state in ("busy", "command"):
+                self.idle()
+
+        self.later(SUBMIT_DELAY_SECONDS, self.this_start(lambda: self.term.last_key(enter)))
 
     def on_output(self, output: bytes) -> None:
         for client in list(self.attached):
@@ -911,6 +1066,9 @@ class Supervisor:
             self.reap(status)
             return
         now = time.monotonic()
+        if self.looking and now - self.looking > TMUX_TIMEOUT_SECONDS:
+            self.looking = 0.0  # its answer is lost with the tmux client that was asked
+        self.drain()
         reading = self.state == "starting" or self.confirm_until > now
         if reading and now >= self.next_screen_poll:
             self.next_screen_poll = now + SCREEN_POLL_SECONDS
@@ -1063,7 +1221,43 @@ class Supervisor:
         self.drain()
 
     def drain(self) -> None:
-        """Type what was held, commands first, now that nobody is mid-turn."""
+        """Type what was held, commands first, once nobody is mid-turn or typing."""
+        if self.state != "idle" or not (self.commands or self.held):
+            return
+        if self.looking or time.monotonic() < self.next_look:
+            return
+        self.when_quiet(self.type_held, box=True)
+
+    def when_quiet(self, action: Callable[[], None], box: bool) -> None:
+        """action, once nobody has pressed a key for self.quiet seconds and, with
+        box, the prompt box is empty; else nothing, and the next look is due in
+        TYPING_POLL_SECONDS. Each answer comes from the terminal when it can."""
+        self.looks += 1
+        look, start = self.looks, self.starts
+        self.looking = time.monotonic()
+
+        def answered(typing: bool) -> None:
+            if look != self.looks or start != self.starts:
+                return
+            self.looking = 0.0
+            if typing:
+                self.next_look = time.monotonic() + TYPING_POLL_SECONDS
+            else:
+                action()
+
+        def keyed(when: float) -> None:
+            if look != self.looks or start != self.starts:
+                return
+            if time.time() - when < self.quiet:
+                answered(True)
+            elif box:
+                self.term.prompt(lambda typed: answered(bool(typed)))
+            else:
+                answered(False)
+
+        self.term.last_key(keyed)
+
+    def type_held(self) -> None:
         if self.state != "idle":
             return
         if self.commands:
@@ -1101,18 +1295,20 @@ class Supervisor:
             # through "command", which allows a fixed list.
             return {"ok": False, "error": "slash commands go through the command request"}
         if self.dialog and self.state == "busy":
-            # The text answers the open question: close the dialog, send it.
-            self.dialog = None
-            self.write(ESCAPE)
-            # Ended meanwhile, it leaves the text for the next Claude Code.
-            self.later(
-                STOP_SETTLE_SECONDS, self.this_start(lambda: self.paste(text), lambda: self.hold(text))
-            )
+            # The text answers the open question: close the dialog, send it --
+            # unless a person is answering it at the keyboard.
+            self.when_quiet(lambda: self.answer(text) if self.dialog else self.hold(text), box=False)
             return {"ok": True, "answered": True}
         if len(self.held) >= MAX_HELD_TEXTS or sum(map(len, self.held)) + len(text) > MAX_HELD_CHARS:
             return {"ok": False, "error": "too much is already waiting for this turn; /stop or wait"}
         self.hold(text)
         return {"ok": True, "held": bool(self.held)}
+
+    def answer(self, text: str) -> None:
+        self.dialog = None
+        self.write(ESCAPE)
+        # Ended meanwhile, it leaves the text for the next Claude Code.
+        self.later(STOP_SETTLE_SECONDS, self.this_start(lambda: self.paste(text), lambda: self.hold(text)))
 
     def hold(self, text: str) -> None:
         self.held.append(text)
@@ -1224,8 +1420,8 @@ class Supervisor:
             self.drop(client)
             return
         if client in self.attached:
-            if self.attached[client]:
-                self.write(received)
+            if self.attached[client] and isinstance(self.term, Pty):
+                self.term.type(received)
             return
         self.buffers[client] += received
         while b"\n" in self.buffers.get(client, b"") and client not in self.attached:
