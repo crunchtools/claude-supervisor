@@ -180,7 +180,7 @@ class CliTest(unittest.TestCase):
                 "#!/bin/sh\n"
                 f"cd {tmp}\n"
                 "[ -e failed ] || { touch failed; exit 1; }\n"
-                "[ -e woken ] || { touch woken; echo exit >&2; exit 2; }\n"
+                "[ -e woken ] || { touch woken; printf 'Claude-Supervisor-Wake: 1\\nexit\\n' >&2; exit 2; }\n"
                 "exec sleep 60\n"
             )
             waker.chmod(0o755)
@@ -191,10 +191,11 @@ class CliTest(unittest.TestCase):
             agent.stderr.close()
             self.assertEqual(log.count("the wake command exited (1), restarting"), 1)
 
-    def test_run_never_sends_a_usage_error_as_a_wake(self) -> None:
+    def test_run_sends_only_a_marked_wake(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            # Both usage errors exit 2 as a wake does; neither "exit" may reach the session.
-            # The third run wakes it with "exit" for real.
+            # A usage error, an argparse error and a bare "exit" all exit 2 as a wake does, without
+            # the mark; none may reach the session. The fourth run wakes it with "exit" for real,
+            # after a log line of its own, which is logged and not sent.
             waker = Path(tmp) / "wake"
             waker.write_text(
                 "#!/bin/sh\n"
@@ -202,16 +203,20 @@ class CliTest(unittest.TestCase):
                 "[ -e usage ] || { touch usage; printf 'usage: exit\\n' >&2; exit 2; }\n"
                 "[ -e error ] || { touch error; printf 'exit\\nexit: error: arguments are required\\n' >&2;"
                 " exit 2; }\n"
-                "[ -e woken ] || { touch woken; echo exit >&2; exit 2; }\n"
+                "[ -e bare ] || { touch bare; echo exit >&2; exit 2; }\n"
+                "[ -e woken ] || { touch woken;"
+                " printf 'rejoin refused\\nClaude-Supervisor-Wake: 1\\nexit\\n' >&2; exit 2; }\n"
                 "exec sleep 60\n"
             )
             waker.chmod(0o755)
             agent = self.start(tmp, CLAUDE_SUPERVISOR_WAKE=str(waker))
-            self.assertEqual(agent.wait(30), 3)
+            self.assertEqual(agent.wait(40), 3)
             assert agent.stderr is not None  # stderr=PIPE
             log = agent.stderr.read()
             agent.stderr.close()
-            self.assertEqual(log.count("the wake command failed with a usage error"), 2)
+            self.assertEqual(log.count("the wake command exited 2 without a wake"), 3)
+            self.assertIn("the wake command said: usage: exit", log)
+            self.assertIn("the wake command said: rejoin refused", log)
             self.assertTrue((Path(tmp) / "woken").exists())
 
     def test_status_without_claude_exits_1(self) -> None:
