@@ -49,6 +49,7 @@ $ claude-supervisor attach            # read-only; tmux prefix d detaches (Ctrl-
 | `CLAUDE_SUPERVISOR_MATRIX_ALLOW` | comma-separated senders |
 | `CLAUDE_SUPERVISOR_TERMINAL` | `pty` forces the pty; anything else, or unset with tmux 3.2 or later installed, is tmux. Unset, an older tmux is passed over for the pty, with a log line. A tmux that is asked for but older than 3.2, or broken, fails the start with exit 1 |
 | `CLAUDE_SUPERVISOR_TMUX_SOCKET`, `CLAUDE_SUPERVISOR_TMUX_SESSION` | the tmux server and session; both default `claude-agent`, the 1.x name, which stays through 2.x so tools that address the pane keep working |
+| `CLAUDE_SUPERVISOR_WAKE` | a command `run` keeps running while the session runs, restarting it 5 s after it exits. Exit 2 sends its stderr as a prompt, held until the turn ends; a wake the session refuses is logged and dropped. For an Ashigaru Desk seat: `/usr/libexec/claude-seat/ashigaru-hook next`. Split as a shell would, but not run by one |
 | `CLAUDE_SUPERVISOR_RESPAWN` | seconds, at least 2; start Claude Code again after it exits, keeping the socket |
 
 ## Related

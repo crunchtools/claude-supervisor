@@ -10,7 +10,9 @@
     claude-supervisor --version
 
 `run` also starts the Matrix bridge when claude-supervisor-matrix is installed and
-CLAUDE_SUPERVISOR_MATRIX_HOMESERVER is set, and restarts it if it dies.
+CLAUDE_SUPERVISOR_MATRIX_HOMESERVER is set, and restarts it if it dies. With
+CLAUDE_SUPERVISOR_WAKE set, it also keeps that command running: each time it exits
+2, what it wrote to stderr is sent as a prompt, like a Stop hook's asyncRewake.
 
 `claude-agent`, the 1.x name, is an alias of this command until 3.0.0, and
 CLAUDE_AGENT_* settings are still read where the CLAUDE_SUPERVISOR_* ones are
@@ -25,6 +27,7 @@ import json
 import os
 import runpy
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -49,6 +52,7 @@ FRAGMENTS = {
 }
 DETACH = b"\x1d"
 BRIDGE_RESTART_SECONDS = 5
+WAKE = 2
 FINAL_EVENTS = {"reply", "error", "stopped", "result", "exited"}
 
 
@@ -84,13 +88,56 @@ def keep_bridge(supervisor: subprocess.Popen, bridges: list[subprocess.Popen]) -
             time.sleep(BRIDGE_RESTART_SECONDS)
 
 
+def keep_waking(supervisor: subprocess.Popen, command: list[str], wakers: list[subprocess.Popen]) -> None:
+    """Run the wake command for as long as the session runs, and send what each wake says."""
+    while supervisor.poll() is None:
+        try:
+            waker = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True
+            )
+        except OSError as exc:
+            print(f"claude-supervisor: cannot run the wake command ({exc})", file=sys.stderr, flush=True)
+            time.sleep(BRIDGE_RESTART_SECONDS)
+            continue
+        wakers[:] = [waker]
+        _, said = waker.communicate()
+        if supervisor.poll() is not None:
+            return
+        if waker.returncode == WAKE and said.strip():
+            deliver(supervisor, said)
+            continue
+        if waker.returncode != 0:
+            message = f"claude-supervisor: the wake command exited ({waker.returncode}), restarting"
+            print(message, file=sys.stderr, flush=True)
+        # Exit 0 is a wait that ran out; one that returns at once must not spin.
+        time.sleep(BRIDGE_RESTART_SECONDS)
+
+
+def deliver(supervisor: subprocess.Popen, text: str) -> None:
+    """Submit a wake, waiting out a session that is not up yet or a turn already full; any other
+    refusal is logged and the wake dropped."""
+    while supervisor.poll() is None:
+        reply = request({"op": "submit", "text": text})
+        if reply.get("ok"):
+            return
+        error = reply.get("error", "")
+        if not error.startswith(("no session is running", "too much is already waiting")):
+            print(f"claude-supervisor: a wake was refused ({error})", file=sys.stderr, flush=True)
+            return
+        time.sleep(BRIDGE_RESTART_SECONDS)
+
+
 def run(args: list[str]) -> int:
     if args[:1] == ["--"]:
         args = args[1:]
     supervisor = subprocess.Popen([sys.executable, str(LIBEXEC / "supervisor.py"), *args])
     bridges: list[subprocess.Popen] = []
+    wakers: list[subprocess.Popen] = []
     if os.environ.get("CLAUDE_SUPERVISOR_MATRIX_HOMESERVER") and (LIBEXEC / "matrix-bridge.py").is_file():
         threading.Thread(target=keep_bridge, args=(supervisor, bridges), daemon=True).start()
+    wake = shlex.split(os.environ.get("CLAUDE_SUPERVISOR_WAKE", ""))
+    if wake:
+        threading.Thread(target=keep_waking, args=(supervisor, wake, wakers), daemon=True).start()
 
     def forward(signum: int, _frame: object) -> None:
         supervisor.send_signal(signum)
@@ -98,8 +145,8 @@ def run(args: list[str]) -> int:
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
     status = supervisor.wait()
-    for bridge in bridges:
-        bridge.terminate()
+    for companion in bridges + wakers:
+        companion.terminate()
     return status
 
 

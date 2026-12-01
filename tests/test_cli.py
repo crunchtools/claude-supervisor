@@ -172,6 +172,25 @@ class CliTest(unittest.TestCase):
             agent.stderr.close()
             self.assertGreaterEqual(log.count("the Matrix bridge exited (1), restarting"), 1)
 
+    def test_run_restarts_the_wake_command_and_sends_its_wake(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # The first run fails, the second wakes the session with "exit", and later ones wait.
+            waker = Path(tmp) / "wake"
+            waker.write_text(
+                "#!/bin/sh\n"
+                f"cd {tmp}\n"
+                "[ -e failed ] || { touch failed; exit 1; }\n"
+                "[ -e woken ] || { touch woken; echo exit >&2; exit 2; }\n"
+                "exec sleep 60\n"
+            )
+            waker.chmod(0o755)
+            agent = self.start(tmp, CLAUDE_SUPERVISOR_WAKE=str(waker))
+            self.assertEqual(agent.wait(20), 3)
+            assert agent.stderr is not None  # stderr=PIPE
+            log = agent.stderr.read()
+            agent.stderr.close()
+            self.assertEqual(log.count("the wake command exited (1), restarting"), 1)
+
     def test_status_without_claude_exits_1(self) -> None:
         with tempfile.TemporaryDirectory() as empty:
             result = run("status", path=empty)
