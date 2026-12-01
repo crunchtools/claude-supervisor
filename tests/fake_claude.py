@@ -13,6 +13,10 @@ prompt is chosen by the prompt's text:
     exit           exits 3
     anything else  replies "echo: <prompt>"
 
+Between keys it draws the prompt box, as the TUI does: a rule, the prompt
+mark and what is typed so far (a dim placeholder when nothing is), a rule.
+Ctrl-U clears it.
+
 FAKE_CLAUDE_DIR is where its transcripts go, argv.json, its arguments, and
 env.json, its working directory and tmux variables. FAKE_CLAUDE_UNTRUSTED=1 makes it
 stop at the working directory's trust question, and --permission-mode
@@ -33,6 +37,7 @@ from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parent.parent / "root/usr/libexec/claude-supervisor/hooks.py"
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
+RULE_WIDTH = 40
 DIR = Path(os.environ["FAKE_CLAUDE_DIR"])
 
 
@@ -104,6 +109,12 @@ class Fake:
         else:
             self.hook("Stop", last_assistant_message=f"echo: {text}")
 
+    def box(self, typed: str) -> None:
+        shown = typed.replace(PASTE_START, "").replace(PASTE_END, "").replace("\x1b", "")
+        line = f"{shown}\x1b[7m \x1b[27m" if shown else "\x1b[7mT\x1b[27m\x1b[2mry a prompt\x1b[22m"
+        rule = "─" * RULE_WIDTH
+        self.say(f"{rule}\r\n❯\u00a0{line}\r\n{rule}")
+
     def say(self, text: str) -> None:
         sys.stdout.write(text + "\r\n")
         sys.stdout.flush()
@@ -132,8 +143,13 @@ class Fake:
         self.new_session("startup")
         self.say("Welcome to Fake Claude")
         buffer = ""
+        self.box(buffer)
         while True:
             key = read_key()
+            if key == "\x15":
+                buffer = ""
+                self.box(buffer)
+                continue
             if key == "\r":
                 # Paste markers and a stray Escape (an interrupt while idle) are not text.
                 text = buffer.replace(PASTE_START, "").replace(PASTE_END, "")
@@ -145,8 +161,11 @@ class Fake:
                     self.command(text)
                 elif text:
                     self.prompt(text)
+                self.box(buffer)
             else:
                 buffer += key
+                if not PENDING and not select.select([0], [], [], 0)[0]:
+                    self.box(buffer)
 
 
 # Keys read ahead while checking for an interrupt, handed back in order.

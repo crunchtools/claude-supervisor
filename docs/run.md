@@ -50,6 +50,7 @@ $ claude-supervisor attach            # read-only; tmux prefix d detaches (Ctrl-
 | `CLAUDE_SUPERVISOR_TERMINAL` | `pty` forces the pty; anything else, or unset with tmux 3.2 or later installed, is tmux. Unset, an older tmux is passed over for the pty, with a log line. A tmux that is asked for but older than 3.2, or broken, fails the start with exit 1 |
 | `CLAUDE_SUPERVISOR_TMUX_SOCKET`, `CLAUDE_SUPERVISOR_TMUX_SESSION` | the tmux server and session; both default `claude-agent`, the 1.x name, which stays through 2.x so tools that address the pane keep working |
 | `CLAUDE_SUPERVISOR_WAKE` | a command `run` keeps running while the session runs, restarting it 5 s after it exits. Exit 2 sends its stderr as a prompt, held until the turn ends, unless it reads as a usage error (a first line starting `usage:`, or argparse's last line `PROG: error: ...`), which is logged and restarted like any other failure; a wake the session refuses is logged and dropped. For an Ashigaru Desk seat: `/usr/libexec/claude-seat/ashigaru-hook next`. Split as a shell would, but not run by one |
+| `CLAUDE_SUPERVISOR_TYPING_QUIET` | seconds, default 30. Nothing held is typed while a person is typing: not until the prompt box is empty and this long has passed since a key from anyone attached (tmux clients; `attach --rw` on a pty). A person's key between a paste and its Enter keeps the Enter: the text is left in the box for them, with a notice |
 | `CLAUDE_SUPERVISOR_RESPAWN` | seconds, at least 2; start Claude Code again after it exits, keeping the socket |
 
 ## Related

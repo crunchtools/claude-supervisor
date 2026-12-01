@@ -1,0 +1,15 @@
+[[findings]]
+agent = "bugs"
+category = "bug"
+file = "root/usr/libexec/claude-supervisor/supervisor.py"
+evidence = "return typed.replace(\"\\u00a0\", \" \").strip()"
+status = "not-a-bug"
+reason = "capture-pane pads every line with spaces and the cursor is a space, so trailing whitespace on screen is not evidence of typing; a box holding only spaces costs at most leading whitespace on the wake, which Claude Code trims"
+
+[[findings]]
+agent = "performance"
+category = "performance"
+file = "root/usr/libexec/claude-supervisor/supervisor.py"
+evidence = "for key in text:\n    if key != \"\\x7f\":\n        self.line.append(key)\n...\ndef prompt(self, then: Callable[[str], None]) -> None:\n    then(\"\".join(self.line).strip())"
+status = "not-a-bug"
+reason = "the line holds only what a person typed at an attached terminal since their last Enter or clear, and the box is checked at most once a second while something is held; joining a few kilobytes that often is negligible, and keeping the text (not a flag) is what lets backspace empty it"
