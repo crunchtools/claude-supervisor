@@ -1,0 +1,7 @@
+[[findings]]
+agent = "bugs"
+category = "bug"
+file = "root/usr/libexec/claude-supervisor/supervisor.py"
+evidence = "return typed.replace(\"\\u00a0\", \" \").strip()"
+status = "not-a-bug"
+reason = "capture-pane pads every line with spaces and the cursor is a space, so trailing whitespace on screen is not evidence of typing; a box holding only spaces costs at most leading whitespace on the wake, which Claude Code trims"

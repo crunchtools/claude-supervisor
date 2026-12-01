@@ -903,12 +903,15 @@ class Pty:
     def type(self, keys: bytes) -> None:
         """A person's keys: written, and kept count of."""
         self.keyed = time.time()
-        text = keys.decode(errors="replace")
         # Escape twice, Ctrl-C and Ctrl-U clear the box; Enter sends it.
-        text = re.split(r"\x1b\x1b|[\x03\x15\r]", self.line + text)[-1]
-        while "\x7f" in text:
-            text = re.sub(r"[^\x7f]?\x7f", "", text, count=1)
-        self.line = ANSI.sub(b"", text.encode()).decode(errors="replace")
+        *cleared, text = re.split(r"\x1b\x1b|[\x03\x15\r]", ANSI.sub(b"", keys).decode(errors="replace"))
+        line = [] if cleared else list(self.line)
+        for key in text:
+            if key == "\x7f":
+                line = line[:-1]
+            else:
+                line.append(key)
+        self.line = "".join(line)
         self.write(keys)
 
     def last_key(self, then: Callable[[float], None]) -> None:
@@ -995,11 +998,11 @@ class Supervisor:
         self.results = Results(self.on_result, timeout)
         self.enter_due = 0.0
         self.quiet = float(os.environ.get("CLAUDE_SUPERVISOR_TYPING_QUIET", TYPING_QUIET_SECONDS))
-        # A look at whether a person is typing: when it was asked (0 for none
-        # out), which one, and when the next may be.
-        self.looking = 0.0
-        self.looks = 0
-        self.next_look = 0.0
+        # Whether a person is typing: when the check out was asked (0 for
+        # none), a count that tells a stale answer, and when the next is due.
+        self.key_check_since = 0.0
+        self.key_checks = 0
+        self.next_key_check = 0.0
         self.term = terminal(self.selector, self.on_output)
         self.alive = False
         self.stopping = False
@@ -1017,8 +1020,8 @@ class Supervisor:
 
     def spawn(self) -> bool:
         self.starts += 1
-        # A look at the last one's keyboard is answered for nobody.
-        self.looking = 0.0
+        # A check of the last one's keyboard is answered for nobody.
+        self.key_check_since = 0.0
         env = {"CLAUDE_SUPERVISOR": "1", "CLAUDE_SUPERVISOR_SOCKET": str(self.sock)}
         self.alive = self.term.start(self.argv, env)
         return self.alive
@@ -1066,8 +1069,8 @@ class Supervisor:
             self.reap(status)
             return
         now = time.monotonic()
-        if self.looking and now - self.looking > TMUX_TIMEOUT_SECONDS:
-            self.looking = 0.0  # its answer is lost with the tmux client that was asked
+        if self.key_check_since and now - self.key_check_since > TMUX_TIMEOUT_SECONDS:
+            self.key_check_since = 0.0  # its answer is lost with the tmux client that was asked
         self.drain()
         reading = self.state == "starting" or self.confirm_until > now
         if reading and now >= self.next_screen_poll:
@@ -1224,7 +1227,7 @@ class Supervisor:
         """Type what was held, commands first, once nobody is mid-turn or typing."""
         if self.state != "idle" or not (self.commands or self.held):
             return
-        if self.looking or time.monotonic() < self.next_look:
+        if self.key_check_since or time.monotonic() < self.next_key_check:
             return
         self.when_quiet(self.type_held, box=True)
 
@@ -1232,21 +1235,21 @@ class Supervisor:
         """action, once nobody has pressed a key for self.quiet seconds and, with
         box, the prompt box is empty; else nothing, and the next look is due in
         TYPING_POLL_SECONDS. Each answer comes from the terminal when it can."""
-        self.looks += 1
-        look, start = self.looks, self.starts
-        self.looking = time.monotonic()
+        self.key_checks += 1
+        look, start = self.key_checks, self.starts
+        self.key_check_since = time.monotonic()
 
         def answered(typing: bool) -> None:
-            if look != self.looks or start != self.starts:
+            if look != self.key_checks or start != self.starts:
                 return
-            self.looking = 0.0
+            self.key_check_since = 0.0
             if typing:
-                self.next_look = time.monotonic() + TYPING_POLL_SECONDS
+                self.next_key_check = time.monotonic() + TYPING_POLL_SECONDS
             else:
                 action()
 
         def keyed(when: float) -> None:
-            if look != self.looks or start != self.starts:
+            if look != self.key_checks or start != self.starts:
                 return
             if time.time() - when < self.quiet:
                 answered(True)

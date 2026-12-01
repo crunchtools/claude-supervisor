@@ -913,6 +913,39 @@ class TerminalTest(unittest.TestCase):
             _, typed = self.keys_after(lambda s: s.submit("hello"), ends)
             self.assertEqual(typed, keys, ends)
 
+    def test_a_dialog_a_person_is_answering_is_left_to_them(self) -> None:
+        def answer(supervisor: Any) -> None:
+            supervisor.dialog = "AskUserQuestion"
+            supervisor.term.last_key.side_effect = lambda then: then(time.time())
+            supervisor.submit("A please")
+
+        supervisor, typed = self.keys_after(answer, False, "busy")
+        self.assertEqual((typed, supervisor.dialog), ([], "AskUserQuestion"))
+        # Once the keys stop, it is answered.
+        supervisor.term.last_key.side_effect = lambda then: then(0.0)
+        supervisor.key_check_since = supervisor.next_key_check = 0.0
+        supervisor.dialog = "AskUserQuestion"
+        supervisor.submit("A please")
+        self.assertEqual(supervisor.term.write.call_args_list[-1].args[0], b"\x1b")
+
+    def test_the_pty_keeps_the_line_a_person_types(self) -> None:
+        term = runpy.run_path(str(SUPERVISOR))["Pty"](None, print)
+        term.write = mock.Mock()
+        for keys, line in (
+            (b"half", "half"),
+            (b" typo\x7f\x7f", "half ty"),
+            (b"\x1b[D", "half ty"),
+            (b"\x15", ""),
+            (b"again\x1b\x1b", ""),
+            (b"one\rtwo", "two"),
+            (b"\x03", ""),
+            (b"\x7f", ""),
+        ):
+            term.type(keys)
+            self.assertEqual(term.line, line, keys)
+            term.prompt(lambda typed, line=line: self.assertEqual(typed, line))
+        self.assertGreater(term.keyed, 0)
+
     def test_a_stops_escape_goes_only_to_a_claude_that_is_running_a_turn(self) -> None:
         for ends, state, keys in (
             (False, "busy", [b"\x1b"]),
