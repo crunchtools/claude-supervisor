@@ -870,14 +870,14 @@ class Pty:
         # A person's last key through attach --rw, and the line they have typed
         # since their last Enter, as near as their keys tell it.
         self.keyed = 0.0
-        self.line = ""
+        self.line: list[str] = []
 
     def taken(self) -> str:
         return ""
 
     def start(self, argv: list[str], env: dict[str, str]) -> bool:
         self.close()
-        self.raw, self.ended, self.line = b"", None, ""
+        self.raw, self.ended, self.line = b"", None, []
         inherited = {k: v for k, v in os.environ.items() if k not in PARENT_MARKERS}
         env = {"TERM": "xterm-256color"} | inherited | env
         self.pid, self.master = pty.fork()
@@ -905,20 +905,20 @@ class Pty:
         self.keyed = time.time()
         # Escape twice, Ctrl-C and Ctrl-U clear the box; Enter sends it.
         *cleared, text = re.split(r"\x1b\x1b|[\x03\x15\r]", ANSI.sub(b"", keys).decode(errors="replace"))
-        line = [] if cleared else list(self.line)
+        if cleared:
+            self.line.clear()
         for key in text:
-            if key == "\x7f":
-                line = line[:-1]
-            else:
-                line.append(key)
-        self.line = "".join(line)
+            if key != "\x7f":
+                self.line.append(key)
+            elif self.line:
+                self.line.pop()
         self.write(keys)
 
     def last_key(self, then: Callable[[float], None]) -> None:
         then(self.keyed)
 
     def prompt(self, then: Callable[[str], None]) -> None:
-        then(self.line.strip())
+        then("".join(self.line).strip())
 
     def on_readable(self) -> None:
         try:

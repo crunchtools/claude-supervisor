@@ -942,7 +942,7 @@ class TerminalTest(unittest.TestCase):
             (b"\x7f", ""),
         ):
             term.type(keys)
-            self.assertEqual(term.line, line, keys)
+            self.assertEqual("".join(term.line), line, keys)
             term.prompt(lambda typed, line=line: self.assertEqual(typed, line))
         self.assertGreater(term.keyed, 0)
 
