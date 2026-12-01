@@ -1239,11 +1239,11 @@ class Supervisor:
         look, start = self.key_checks, self.starts
         self.key_check_since = time.monotonic()
 
-        def answered(typing: bool) -> None:
+        def answered(blocked: bool) -> None:
             if look != self.key_checks or start != self.starts:
                 return
             self.key_check_since = 0.0
-            if typing:
+            if blocked:
                 self.next_key_check = time.monotonic() + TYPING_POLL_SECONDS
             else:
                 action()
@@ -1252,11 +1252,11 @@ class Supervisor:
             if look != self.key_checks or start != self.starts:
                 return
             if time.time() - when < self.quiet:
-                answered(True)
+                answered(blocked=True)
             elif box:
-                self.term.prompt(lambda typed: answered(bool(typed)))
+                self.term.prompt(lambda typed: answered(blocked=bool(typed)))
             else:
-                answered(False)
+                answered(blocked=False)
 
         self.term.last_key(keyed)
 

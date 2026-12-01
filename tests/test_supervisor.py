@@ -333,7 +333,8 @@ class TmuxSupervisorTest(SupervisorTest):
             os.execvpe(
                 "tmux",
                 ["tmux", "-L", "claude-agent", "attach-session", "-t", "=claude-agent:"],
-                tmux_env(self.dir / "tmux"),
+                # A container may set no TERM, and tmux attaches to no terminal it cannot name.
+                {**tmux_env(self.dir / "tmux"), "TERM": "xterm-256color"},
             )
 
         def gone() -> None:
