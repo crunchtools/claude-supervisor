@@ -984,6 +984,10 @@ class Supervisor:
         self.state = "starting"
         self.held: list[str] = []
         self.commands: list[str] = []
+        # Commands asked for only while idle: the turns count when each was asked. One that a turn
+        # started after is dropped untyped, so it never wipes that turn.
+        self.turns = 0
+        self.fenced: dict[str, int] = {}
         self.dialog: str | None = None
         self.session = ""
         self.subscribers: list[socket.socket] = []
@@ -1207,6 +1211,7 @@ class Supervisor:
 
     def busy(self) -> None:
         if self.state != "busy":
+            self.turns += 1
             self.state = "busy"
             self.emit({"event": "busy"})
 
@@ -1264,7 +1269,12 @@ class Supervisor:
         if self.state != "idle":
             return
         if self.commands:
-            self.type_command(self.commands.pop(0))
+            line = self.commands.pop(0)
+            if self.fenced.pop(line, self.turns) != self.turns:
+                log(f"dropped {line.split(' ')[0]}: a turn started after it was asked")
+                self.drain()
+                return
+            self.type_command(line)
         elif self.held:
             text = "\n\n".join(self.held)
             self.held.clear()
@@ -1317,12 +1327,21 @@ class Supervisor:
         self.held.append(text)
         self.drain()
 
-    def command(self, line: str) -> dict:
+    def command(self, line: str, idle_only: bool = False) -> dict:
+        """Hold an allowed command to type once the session is free. idle_only refuses unless the
+        session is idle with nothing held, and drops the command untyped if a turn starts first."""
         line = " ".join(line.split())
         if not allowed_command(line):
             return {"ok": False, "error": "not an allowed command"}
         if len(self.commands) >= MAX_HELD_TEXTS:
             return {"ok": False, "error": "too many commands are already waiting; /stop or wait"}
+        if not self.commands:
+            self.fenced.clear()  # what /stop dropped
+        if idle_only:
+            waiting = len(self.commands) + len(self.held)
+            if self.state != "idle" or waiting:
+                return {"ok": False, "error": f"not idle ({self.state}, {waiting} held)"}
+            self.fenced[line] = self.turns
         self.commands.append(line)
         self.drain()
         return {"ok": True}
@@ -1357,7 +1376,7 @@ class Supervisor:
         ops: dict[str, Callable[[], dict | None]] = {
             "event": lambda: self.on_event(request),
             "submit": lambda: self.submit(str(request.get("text", ""))),
-            "command": lambda: self.command(str(request.get("line", ""))),
+            "command": lambda: self.command(str(request.get("line", "")), bool(request.get("idle_only"))),
             "stop": lambda: self.stop(str(request.get("text", ""))),
             "status": self.describe,
             "subscribe": lambda: self.subscribe(client),
