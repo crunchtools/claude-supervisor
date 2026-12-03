@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import json
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,6 +28,113 @@ def run(*args: str, path: str | None = None, env: dict | None = None) -> subproc
     return subprocess.run(
         [sys.executable, str(CLI), *args], capture_output=True, text=True, env=env, check=False
     )
+
+
+FAKE_TMUX = """#!/bin/sh
+echo "$@" >> "$FAKE_TMUX_DIR/argv"
+case "$3" in
+  display-message) cat "$FAKE_TMUX_DIR/mode" ;;
+  capture-pane) cat "$FAKE_TMUX_DIR/screen" ;;
+esac
+case "$1" in
+  display-message) cat "$FAKE_TMUX_DIR/mode" ;;
+  capture-pane) cat "$FAKE_TMUX_DIR/screen" ;;
+esac
+"""
+IDLE = "some output\n\n" + "─" * 20 + "\n❯\xa0\n" + "─" * 20 + "\n  ? for shortcuts\n"
+
+
+class ClearTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        (self.dir / "bin").mkdir()
+        (self.dir / "bin/tmux").write_text(FAKE_TMUX)
+        (self.dir / "bin/tmux").chmod(0o755)
+        self.env = {
+            "CLAUDE_SUPERVISOR_RUNTIME_DIR": str(self.dir / "run"),
+            "FAKE_TMUX_DIR": str(self.dir),
+            "TMUX": "/tmp/tmux-1/default,1,0",
+            "TMUX_PANE": "%7",
+        }
+        self.path = f"{self.dir / 'bin'}:{os.environ['PATH']}"
+
+    def clear(self, screen: str = IDLE, mode: str = "0\n", **env: str) -> subprocess.CompletedProcess[str]:
+        (self.dir / "screen").write_text(screen)
+        (self.dir / "mode").write_text(mode)
+        return run("clear", env={**self.env, **env}, path=self.path)
+
+    def argv(self) -> list[str]:
+        log = self.dir / "argv"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_types_clear_into_an_idle_pane(self) -> None:
+        result = self.clear()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.argv()[-1], "send-keys -t %7 /clear Enter")
+        self.assertEqual(len(self.argv()), 3)
+
+    def test_refuses_a_pane_in_copy_mode(self) -> None:
+        result = self.clear(mode="1\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("in-mode", result.stderr)
+        self.assertFalse(any(line.startswith("send-keys") for line in self.argv()))
+
+    def test_refuses_a_running_turn(self) -> None:
+        for spinner in ("✻ Thinking… (12s · esc to interrupt)", "✢ Working… (1m 3s)", "esc to interrupt"):
+            result = self.clear(screen=spinner + "\n" + IDLE)
+            self.assertEqual(result.returncode, 1, spinner)
+            self.assertIn("busy", result.stderr)
+        self.assertFalse(any(line.startswith("send-keys") for line in self.argv()))
+
+    def test_refuses_text_in_the_input_box(self) -> None:
+        typed = "out\n" + "─" * 20 + "\n❯ half a sentence\n" + "─" * 20 + "\n"
+        for screen in (typed, "out\n❯\n", "─" * 20 + "\n❯\n"):
+            result = self.clear(screen=screen)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("not-empty-prompt", result.stderr)
+        self.assertFalse(any(line.startswith("send-keys") for line in self.argv()))
+
+    def test_a_spinner_above_the_bottom_25_lines_is_history(self) -> None:
+        result = self.clear(screen="✻ Thinking… (12s · esc to interrupt)\n" + "x\n" * 30 + IDLE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_no_session_and_no_tmux_exits_1(self) -> None:
+        result = self.clear(TMUX="", TMUX_PANE="")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no session to clear", result.stderr)
+        self.assertEqual(self.argv(), [])
+
+    def test_a_run_session_is_asked_to_clear(self) -> None:
+        sock = self.dir / "run/control.sock"
+        sock.parent.mkdir()
+        seen: list[dict] = []
+        for reply in ({"ok": True}, {"ok": False, "error": "refused for the test"}):
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.unlink(missing_ok=True)
+            server.bind(str(sock))
+            server.listen(1)
+
+            def answer(server: socket.socket = server, reply: dict = reply) -> None:
+                conn, _ = server.accept()
+                with conn:
+                    seen.append(json.loads(conn.makefile().readline()))
+                    conn.sendall(json.dumps(reply).encode() + b"\n")
+
+            thread = threading.Thread(target=answer)
+            thread.start()
+            result = run("clear", env=self.env, path=self.path)
+            thread.join(10)
+            server.close()
+            self.assertEqual(result.returncode, 0 if reply["ok"] else 1, result.stderr)
+            if not reply["ok"]:
+                self.assertIn("refused for the test", result.stderr)
+        self.assertEqual(seen, [{"op": "command", "line": "/clear"}] * 2)
+        self.assertEqual(self.argv(), [])
+
+    def test_clear_takes_no_arguments(self) -> None:
+        self.assertEqual(run("clear", "now", env=self.env).returncode, 2)
 
 
 class CliTest(unittest.TestCase):

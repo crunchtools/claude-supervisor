@@ -31,6 +31,15 @@ hooks, not the screen.
 | `!…` | refused |
 | other `/x` | sent as "Run /x" (skills) |
 
+## Clearing from inside the seat
+
+`claude-supervisor clear` types `/clear`, and nothing else, into the session it
+runs beside. With a `run` session up it is a `/clear` command, held until the
+turn is idle. Otherwise, inside tmux (`TMUX` and `TMUX_PANE` set), it types into
+`$TMUX_PANE` only when the pane is not in copy mode, no spinner is on screen and
+the input box is empty. Exit 0 when typed, 1 with the reason on stderr
+(`in-mode`, `busy`, `not-empty-prompt`, or no session), 2 on a usage error.
+
 ## Example
 
 ```console

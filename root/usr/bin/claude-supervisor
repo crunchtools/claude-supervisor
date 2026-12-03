@@ -6,6 +6,7 @@
                                                 otherwise Ctrl-] does)
     claude-supervisor send [--wait] TEXT...     send a prompt; held while a turn runs
     claude-supervisor stop [TEXT...]            interrupt the turn, then send TEXT
+    claude-supervisor clear                     type /clear into this seat's session, only when it is safe
     claude-supervisor status                    what is installed, and the running session
     claude-supervisor --version
 
@@ -15,6 +16,10 @@ CLAUDE_SUPERVISOR_WAKE set, it also keeps that command running: each time it exi
 2, what it wrote to stderr after the line "Claude-Supervisor-Wake: 1" is sent as a
 prompt, like a Stop hook's asyncRewake. An exit 2 without that line, such as a usage
 error, is logged and never sent.
+
+`clear` goes through the `run` session when one answers, which holds it until the turn is idle.
+Without one, inside tmux (TMUX and TMUX_PANE set), it types /clear into that pane only when the
+pane is not in copy mode, no turn is running and the input box is empty.
 
 `claude-agent`, the 1.x name, is an alias of this command until 3.0.0, and
 CLAUDE_AGENT_* settings are still read where the CLAUDE_SUPERVISOR_* ones are
@@ -266,6 +271,54 @@ def report(reply: dict) -> int:
     return 1
 
 
+# clear ---------------------------------------------------------------------
+
+SPINNER = re.compile(r"… \([0-9]+[hms]|esc to interrupt")
+EMPTY_PROMPT = re.compile(r"^❯ *$")
+
+
+def tmux_out(*args: str) -> str:
+    result = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        raise OSError(result.stderr.strip() or f"tmux exited {result.returncode}")
+    return result.stdout
+
+
+def pane_refusal(pane: str) -> str | None:
+    """Why /clear must not be typed into this pane, or None when it may be."""
+    if tmux_out("display-message", "-p", "-t", pane, "#{pane_in_mode}").strip() != "0":
+        return "in-mode"
+    lines = tmux_out("capture-pane", "-p", "-t", pane).replace("\xa0", " ").rstrip("\n").split("\n")
+    if SPINNER.search("\n".join(lines[-25:])):
+        return "busy"
+    bottom = lines[-8:]
+    if not any(EMPTY_PROMPT.match(above) and below.startswith("─") for above, below in zip(bottom, bottom[1:])):
+        return "not-empty-prompt"
+    return None
+
+
+def clear() -> int:
+    """Type /clear into the session this runs beside, never anything else."""
+    reply = request({"op": "command", "line": "/clear"})
+    if reply.get("ok") or not reply.get("error", "").startswith("no session is running"):
+        return report(reply)
+    pane = os.environ.get("TMUX_PANE")
+    if not (os.environ.get("TMUX") and pane):
+        print("claude-supervisor: no session to clear", file=sys.stderr)
+        return 1
+    try:
+        reason = pane_refusal(pane)
+        if reason is None:
+            tmux_out("send-keys", "-t", pane, "/clear", "Enter")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"claude-supervisor: cannot run tmux ({exc})", file=sys.stderr)
+        return 1
+    if reason:
+        print(f"claude-supervisor: not clearing: {reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def claude_version() -> str | None:
     claude = shutil.which("claude")
     if not claude:
@@ -324,6 +377,7 @@ def main(argv: list[str]) -> int:
         "attach": (args in ([], ["--rw"]), lambda: attach(rw=args == ["--rw"])),
         "send": (bool(args), lambda: send(args[1:] if wait else args, wait)),
         "stop": (True, lambda: report(request({"op": "stop", "text": " ".join(args)}))),
+        "clear": (not args, clear),
         "status": (not args, status),
     }
     valid, action = commands.get(command, (False, None))

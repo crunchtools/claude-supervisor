@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `claude-supervisor clear` (and `claude-agent clear`) types `/clear` into the
+  seat's own session only when it is safe: through the `run` session when there
+  is one, else into `$TMUX_PANE` when the pane is not in copy mode, shows no
+  spinner and has an empty input box. Anything else exits 1 with the reason
+  (a2233).
 - `CLAUDE_SUPERVISOR_WAKE`: a command that `run` keeps running beside the
   session, restarted if it dies, whose exit 2 sends what its stderr says after
   the line `Claude-Supervisor-Wake: 1` as a prompt, as a Stop hook's asyncRewake
