@@ -110,35 +110,53 @@ class ClearTest(unittest.TestCase):
         self.assertIn("no session to clear", result.stderr)
         self.assertEqual(self.argv(), [])
 
-    def test_a_run_session_is_asked_to_clear(self) -> None:
+    def serve(self, *replies: dict) -> list[dict]:
+        """A run session on the socket answering each request in turn; what it was asked."""
         sock = self.dir / "run/control.sock"
-        sock.parent.mkdir()
+        sock.parent.mkdir(exist_ok=True)
+        sock.unlink(missing_ok=True)
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(sock))
+        server.listen(len(replies))
+        self.addCleanup(server.close)
         seen: list[dict] = []
-        for reply in ({"ok": True}, {"ok": False, "error": "refused for the test"}):
-            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.unlink(missing_ok=True)
-            server.bind(str(sock))
-            server.listen(1)
 
-            def answer(server: socket.socket = server, reply: dict = reply) -> None:
+        def answer() -> None:
+            for reply in replies:
                 conn, _ = server.accept()
                 with conn:
                     seen.append(json.loads(conn.makefile().readline()))
                     conn.sendall(json.dumps(reply).encode() + b"\n")
 
-            thread = threading.Thread(target=answer)
-            thread.start()
-            result = run("clear", env=self.env, path=self.path)
-            thread.join(10)
-            server.close()
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 10)
+        return seen
+
+    def test_outside_tmux_the_run_session_is_asked_to_clear_when_idle(self) -> None:
+        for reply in ({"ok": True}, {"ok": False, "error": "not idle (busy, 0 held)"}):
+            seen = self.serve(reply)
+            result = run("clear", env={**self.env, "TMUX": "", "TMUX_PANE": ""}, path=self.path)
             self.assertEqual(result.returncode, 0 if reply["ok"] else 1, result.stderr)
             if not reply["ok"]:
-                self.assertIn("refused for the test", result.stderr)
-        self.assertEqual(seen, [{"op": "command", "line": "/clear"}] * 2)
+                self.assertIn("not idle", result.stderr)
+            self.assertEqual(seen, [{"op": "command", "line": "/clear", "idle_only": True}])
         self.assertEqual(self.argv(), [])
 
-    def test_clear_takes_no_arguments(self) -> None:
-        self.assertEqual(run("clear", "now", env=self.env).returncode, 2)
+    def test_in_its_own_tmux_pane_the_run_session_is_asked(self) -> None:
+        status = {"ok": True, "terminal": "tmux", "tmux_socket": "claude-agent"}
+        seen = self.serve(status, {"ok": True})
+        result = self.clear(TMUX="/tmp/tmux-1/claude-agent,1,0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, [{"op": "status"}, {"op": "command", "line": "/clear", "idle_only": True}])
+        self.assertEqual(self.argv(), [])
+
+    def test_a_run_session_on_another_tmux_server_is_not_this_panes(self) -> None:
+        seen = self.serve({"ok": True, "terminal": "tmux", "tmux_socket": "claude-agent"})
+        result = self.clear()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, [{"op": "status"}])
+        self.assertEqual(self.argv()[-1], "send-keys -t %7 /clear Enter")
 
 
 class CliTest(unittest.TestCase):

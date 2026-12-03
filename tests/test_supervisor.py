@@ -1102,6 +1102,55 @@ class SendTest(unittest.TestCase):
         self.check(takes=None, dropped=True)
 
 
+class IdleOnlyTest(unittest.TestCase):
+    """An idle_only command (a seat's own /clear, a2233) never wipes a turn that started after it."""
+
+    def setUp(self) -> None:
+        module = runpy.run_path(str(SUPERVISOR))
+        self.supervisor = module["Supervisor"](["claude"], Path("/nonexistent/control.sock"))
+        self.supervisor.state = "idle"
+        self.supervisor.drain = lambda: None
+        self.typed: list[str] = []
+        self.supervisor.type_command = self.typed.append
+
+    def test_it_is_typed_when_no_turn_came_between(self) -> None:
+        self.assertTrue(self.supervisor.command("/clear", idle_only=True)["ok"])
+        self.supervisor.type_held()
+        self.assertEqual(self.typed, ["/clear"])
+
+    def test_a_turn_that_starts_first_drops_it_untyped(self) -> None:
+        self.assertTrue(self.supervisor.command("/clear", idle_only=True)["ok"])
+        self.supervisor.busy()
+        self.supervisor.state = "idle"
+        self.supervisor.type_held()
+        self.assertEqual(self.typed, [])
+        self.assertEqual(self.supervisor.commands, [])
+
+    def test_it_is_refused_unless_idle_with_nothing_held(self) -> None:
+        self.supervisor.held.append("a prompt")
+        self.assertIn("not idle", self.supervisor.command("/clear", idle_only=True)["error"])
+        self.supervisor.held.clear()
+        self.supervisor.state = "busy"
+        self.assertIn("not idle", self.supervisor.command("/clear", idle_only=True)["error"])
+        self.assertEqual(self.supervisor.commands, [])
+
+    def test_a_fence_stop_dropped_does_not_drop_a_later_command(self) -> None:
+        self.assertTrue(self.supervisor.command("/clear", idle_only=True)["ok"])
+        self.supervisor.commands.clear()  # /stop
+        self.supervisor.busy()
+        self.supervisor.state = "idle"
+        self.assertTrue(self.supervisor.command("/clear")["ok"])
+        self.supervisor.type_held()
+        self.assertEqual(self.typed, ["/clear"])
+
+    def test_a_plain_command_still_waits_out_a_turn(self) -> None:
+        self.supervisor.state = "busy"
+        self.assertTrue(self.supervisor.command("/compact")["ok"])
+        self.supervisor.state = "idle"
+        self.supervisor.type_held()
+        self.assertEqual(self.typed, ["/compact"])
+
+
 class OldNamesTest(unittest.TestCase):
     """CLAUDE_AGENT and CLAUDE_AGENT_*, the 1.x names, until 3.0.0."""
 
