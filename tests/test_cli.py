@@ -32,10 +32,7 @@ def run(*args: str, path: str | None = None, env: dict | None = None) -> subproc
 
 FAKE_TMUX = """#!/bin/sh
 echo "$@" >> "$FAKE_TMUX_DIR/argv"
-case "$3" in
-  display-message) cat "$FAKE_TMUX_DIR/mode" ;;
-  capture-pane) cat "$FAKE_TMUX_DIR/screen" ;;
-esac
+if [ -e "$FAKE_TMUX_DIR/fail" ]; then echo "no server running on /tmp/tmux-1/default" >&2; exit 1; fi
 case "$1" in
   display-message) cat "$FAKE_TMUX_DIR/mode" ;;
   capture-pane) cat "$FAKE_TMUX_DIR/screen" ;;
@@ -99,6 +96,13 @@ class ClearTest(unittest.TestCase):
     def test_a_spinner_above_the_bottom_25_lines_is_history(self) -> None:
         result = self.clear(screen="✻ Thinking… (12s · esc to interrupt)\n" + "x\n" * 30 + IDLE)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_tmux_that_fails_is_reported_and_types_nothing(self) -> None:
+        (self.dir / "fail").write_text("")
+        result = self.clear()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot run tmux (no server running on /tmp/tmux-1/default)", result.stderr)
+        self.assertEqual(self.argv(), ["display-message -p -t %7 #{pane_in_mode}"])
 
     def test_no_session_and_no_tmux_exits_1(self) -> None:
         result = self.clear(TMUX="", TMUX_PANE="")
