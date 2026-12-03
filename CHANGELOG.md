@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-03
+
 ### Added
 - `claude-supervisor clear` (and `claude-agent clear`) types `/clear` into the
   seat's own session only when it is idle: into `$TMUX_PANE` when the pane is
