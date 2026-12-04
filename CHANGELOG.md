@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A release builds its packages again (a2318). The release moves only pyproject.toml, so 2.2.0's
+  packages job refused its tag against the CLI's stale `VERSION = "2.1.0"` and attached no RPMs or
+  debs, leaving seats without `claude-supervisor clear`. The job now reads pyproject.toml, and
+  `packaging/stage.sh` stamps that version into the staged CLI.
+
 ### Changed
 
 - ci.yml's `gate` job gains `id-token: write`, so sdlc's scott-rules check can ask the Ashigaru Desk whether Scott approved a fenced rule change (a2271).
