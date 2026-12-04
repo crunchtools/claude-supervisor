@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-04
+
 ### Fixed
 
 - A release builds its packages again (a2318). The release moves only pyproject.toml, so 2.2.0's
