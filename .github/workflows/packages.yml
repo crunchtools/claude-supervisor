@@ -29,9 +29,10 @@ jobs:
       - name: Read the version
         id: version
         run: |
-          version=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' root/usr/bin/claude-supervisor)
+          # pyproject.toml is the version a release moves; stage.sh stamps it into the CLI.
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)
           if [ "$GITHUB_EVENT_NAME" = release ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::release tag $GITHUB_REF_NAME does not match claude-supervisor VERSION $version"
+            echo "::error::release tag $GITHUB_REF_NAME does not match pyproject.toml version $version"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

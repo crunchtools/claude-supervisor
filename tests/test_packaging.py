@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -36,6 +37,12 @@ def spec_files() -> dict[str, set[str]]:
         elif package and line.strip() and not line.startswith(("%dir", "%license", "%doc")):
             found[package].add(line.split()[-1])
     return found
+
+
+def released_version() -> str:
+    match = re.search(r'^version = "([^"]+)"', (TOP / "pyproject.toml").read_text(), re.M)
+    assert match, "no version in pyproject.toml"
+    return match[1]
 
 
 class PackagingTest(unittest.TestCase):
@@ -98,11 +105,30 @@ class PackagingTest(unittest.TestCase):
             )
             self.assertEqual(examples, sorted(p.name for p in (TOP / "examples").iterdir()))
 
-    def test_cli_version_has_a_changelog_entry(self) -> None:
-        match = re.search(r'^VERSION = "([^"]+)"', (TOP / "root/usr/bin/claude-supervisor").read_text(), re.M)
-        assert match, "no VERSION in the CLI"
-        version = match[1]
-        self.assertIn(f"## [{version}]", (TOP / "CHANGELOG.md").read_text())
+    def test_released_version_has_a_changelog_entry(self) -> None:
+        self.assertIn(f"## [{released_version()}]", (TOP / "CHANGELOG.md").read_text())
+
+    def test_staged_cli_reports_the_released_version(self) -> None:
+        # A release moves only pyproject.toml; 2.2.0 shipped no packages because the CLI's own
+        # VERSION still said 2.1.0 (a2318). Staging stamps pyproject's into the CLI.
+        with tempfile.TemporaryDirectory() as tmp:
+            tree, dest = Path(tmp) / "tree", Path(tmp) / "dest"
+            for name in ("packaging", "root", "examples"):
+                shutil.copytree(TOP / name, tree / name, symlinks=True)
+            for name in ("pyproject.toml", "LICENSE", "README.md", "CHANGELOG.md"):
+                shutil.copy2(TOP / name, tree / name)
+            cli = tree / "root/usr/bin/claude-supervisor"
+            cli.write_text(
+                re.sub(r'^VERSION = ".*"$', 'VERSION = "0.0.0"', cli.read_text(), count=1, flags=re.M)
+            )
+            subprocess.run([str(tree / "packaging/stage.sh"), "claude-supervisor", str(dest)], check=True)
+            out = subprocess.run(
+                [str(dest / "usr/bin/claude-supervisor"), "--version"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(out.stdout.strip(), f"claude-supervisor {released_version()}")
 
 
 if __name__ == "__main__":
