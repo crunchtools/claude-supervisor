@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -43,6 +44,19 @@ def released_version() -> str:
     match = re.search(r'^version = "([^"]+)"', (TOP / "pyproject.toml").read_text(), re.M)
     assert match, "no version in pyproject.toml"
     return match[1]
+
+
+def version_step() -> str:
+    """The shell of packages.yml's "Read the version" step: its `run: |` block, dedented."""
+    lines = (TOP / ".github/workflows/packages.yml").read_text().split("\n")
+    start = lines.index("      - name: Read the version")
+    run = next(i for i in range(start, len(lines)) if lines[i].strip() == "run: |")
+    body = []
+    for line in lines[run + 1 :]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body)
 
 
 class PackagingTest(unittest.TestCase):
@@ -129,6 +143,38 @@ class PackagingTest(unittest.TestCase):
                 check=True,
             )
             self.assertEqual(out.stdout.strip(), f"claude-supervisor {released_version()}")
+
+    def run_version_step(self, event: str, ref: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        """Run the step as Actions would; returns the process and what it wrote to GITHUB_OUTPUT."""
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            output.touch()
+            env = {
+                **os.environ,
+                "GITHUB_EVENT_NAME": event,
+                "GITHUB_REF_NAME": ref,
+                "GITHUB_OUTPUT": str(output),
+            }
+            result = subprocess.run(
+                ["bash", "-e", "-c", version_step()], cwd=TOP, env=env, capture_output=True, text=True
+            )
+            return result, output.read_text()
+
+    def test_release_tag_matching_pyproject_passes(self) -> None:
+        result, output = self.run_version_step("release", f"v{released_version()}")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output, f"version={released_version()}\n")
+
+    def test_release_tag_not_matching_pyproject_fails(self) -> None:
+        result, output = self.run_version_step("release", "v0.0.0")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not match pyproject.toml version", result.stdout)
+        self.assertEqual(output, "")
+
+    def test_push_needs_no_tag(self) -> None:
+        result, output = self.run_version_step("push", "main")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(output, f"version={released_version()}\n")
 
 
 if __name__ == "__main__":
